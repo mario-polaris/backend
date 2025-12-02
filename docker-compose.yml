@@ -1,0 +1,226 @@
+services:
+  # ─── Infrastructure ────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fileforge
+      POSTGRES_PASSWORD: fileforge_secret
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-databases.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fileforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: fileforge
+      RABBITMQ_DEFAULT_PASS: fileforge_secret
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: fileforge
+      MINIO_ROOT_PASSWORD: fileforge_secret
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set fileforge http://minio:9000 fileforge fileforge_secret &&
+      mc mb --ignore-existing fileforge/fileforge-uploads &&
+      mc mb --ignore-existing fileforge/fileforge-thumbnails &&
+      exit 0;
+      "
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.53
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+
+  # ─── Services ──────────────────────────────────────────────────────
+
+  auth:
+    build:
+      context: .
+      dockerfile: services/auth/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://fileforge:fileforge_secret@postgres:5432/auth_db
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET_KEY: change-me-in-production-use-a-real-secret
+      JWT_ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: "30"
+      REFRESH_TOKEN_EXPIRE_DAYS: "7"
+      GRPC_PORT: "50051"
+      HTTP_PORT: "8001"
+      JAEGER_ENDPOINT: http://jaeger:4317
+    ports:
+      - "8001:8001"
+      - "50051:50051"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    environment:
+      AUTH_GRPC_HOST: auth
+      AUTH_GRPC_PORT: "50051"
+      REDIS_URL: redis://redis:6379/0
+      UPLOAD_SERVICE_URL: http://upload:8002
+      PROCESSING_SERVICE_URL: http://processing:8003
+      NOTIFICATION_SERVICE_URL: http://notification:8004
+      BILLING_SERVICE_URL: http://billing:8005
+      JAEGER_ENDPOINT: http://jaeger:4317
+    ports:
+      - "8000:8000"
+    depends_on:
+      auth:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+
+  upload:
+    build:
+      context: .
+      dockerfile: services/upload/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://fileforge:fileforge_secret@postgres:5432/upload_db
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://fileforge:fileforge_secret@rabbitmq:5672/
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: fileforge
+      MINIO_SECRET_KEY: fileforge_secret
+      MINIO_BUCKET: fileforge-uploads
+      MINIO_SECURE: "false"
+      MAX_UPLOAD_SIZE_MB: "100"
+      JAEGER_ENDPOINT: http://jaeger:4317
+    ports:
+      - "8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+
+  processing:
+    build:
+      context: .
+      dockerfile: services/processing/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://fileforge:fileforge_secret@postgres:5432/processing_db
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://fileforge:fileforge_secret@rabbitmq:5672/
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: fileforge
+      MINIO_SECRET_KEY: fileforge_secret
+      MINIO_BUCKET: fileforge-uploads
+      MINIO_THUMBNAILS_BUCKET: fileforge-thumbnails
+      MINIO_SECURE: "false"
+      JAEGER_ENDPOINT: http://jaeger:4317
+    ports:
+      - "8003:8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+
+  notification:
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://fileforge:fileforge_secret@postgres:5432/notification_db
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://fileforge:fileforge_secret@rabbitmq:5672/
+      JAEGER_ENDPOINT: http://jaeger:4317
+    ports:
+      - "8004:8004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+
+  billing:
+    build:
+      context: .
+      dockerfile: services/billing/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://fileforge:fileforge_secret@postgres:5432/billing_db
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://fileforge:fileforge_secret@rabbitmq:5672/
+      JAEGER_ENDPOINT: http://jaeger:4317
+    ports:
+      - "8005:8005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+
+volumes:
+  postgres_data:
+  minio_data:

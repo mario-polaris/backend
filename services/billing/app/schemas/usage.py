@@ -4,14 +4,6 @@ from datetime import datetime
 from pydantic import BaseModel
 
 
-class QuotaStatusResponse(BaseModel):
-    user_id: uuid.UUID
-    billing_period: str
-    uploads: UsageCounter
-    storage: UsageCounter
-    processing: UsageCounter
-
-
 class UsageCounter(BaseModel):
     used: int
     limit: int
@@ -19,13 +11,13 @@ class UsageCounter(BaseModel):
     unit: str
 
 
-# Need to rebuild model since UsageCounter is used before definition
 class QuotaStatusResponse(BaseModel):
     user_id: uuid.UUID
     billing_period: str
-    uploads: "UsageCounter"
-    storage: "UsageCounter"
-    processing: "UsageCounter"
+    uploads: UsageCounter
+    storage: UsageCounter
+    processing: UsageCounter
+    allowed: bool
 
 
 class UsageRecordResponse(BaseModel):

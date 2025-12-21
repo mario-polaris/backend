@@ -2,9 +2,8 @@
 
 import io
 import logging
-from urllib.parse import urlparse
 
-from miniio import Minio
+from minio import Minio
 
 from services.upload.app.config import settings
 

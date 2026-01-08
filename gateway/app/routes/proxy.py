@@ -25,7 +25,6 @@ circuits = {
 }
 
 SERVICE_MAP = {
-    "auth": settings.upload_service_url,  # will be corrected below
     "upload": settings.upload_service_url,
     "files": settings.upload_service_url,
     "processing": settings.processing_service_url,
